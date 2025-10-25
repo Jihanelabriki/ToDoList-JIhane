@@ -3,6 +3,9 @@ kind: Deployment
 metadata: 
   namespace: three-tier
   name: mongodb
+  labels:
+    app: mongodb
+    tier: database
 spec: 
   replicas: 1
   selector:
@@ -12,21 +15,35 @@ spec:
     metadata:
       labels: 
         app: mongodb
-    spec: 
+        tier: database
+    spec:
+      # Security: Run as non-root user
+      securityContext:
+        fsGroup: 999
+        runAsNonRoot: true
+        runAsUser: 999
+      
       containers:
-      - name: mon
-        image: mongo:4.4.6
-        command:
-            - "numactl"
-            - "--interleave=all"
-            - "mongod"
-            - "--wiredTigerCacheSizeGB"
-            - "0.1"
-            - "--bind_ip"
-            - "0.0.0.0"
+      - name: mongodb
+        image: mongo:6
+        imagePullPolicy: IfNotPresent
+        
+        # Security Context for container
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: false
+          runAsNonRoot: true
+          runAsUser: 999
+          capabilities:
+            drop:
+              - ALL
+        
         ports:
         - containerPort: 27017
-        env: 
+          name: mongodb
+          protocol: TCP
+        
+        env:
           - name: MONGO_INITDB_ROOT_USERNAME
             valueFrom:
               secretKeyRef:
@@ -37,10 +54,54 @@ spec:
               secretKeyRef:
                 name: mongo-sec
                 key: password
+          - name: MONGO_INITDB_DATABASE
+            valueFrom:
+              configMapKeyRef:
+                name: mongodb-config
+                key: MONGO_INITDB_DATABASE
+        
+        # Resource limits for security and stability
+        resources:
+          requests:
+            memory: "256Mi"
+            cpu: "250m"
+          limits:
+            memory: "512Mi"
+            cpu: "500m"
+        
+        # Liveness probe
+        livenessProbe:
+          exec:
+            command:
+              - mongosh
+              - --eval
+              - "db.adminCommand('ping')"
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        
+        # Readiness probe
+        readinessProbe:
+          exec:
+            command:
+              - mongosh
+              - --eval
+              - "db.adminCommand('ping')"
+          initialDelaySeconds: 5
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        
         volumeMounts:
           - name: mongo-volume
             mountPath: /data/db
+          - name: mongo-config
+            mountPath: /data/configdb
+      
       volumes: 
-      - name: mongo-volume
-        persistentVolumeClaim:
-          claimName: mongo-volume-claim
+        - name: mongo-volume
+          persistentVolumeClaim:
+            claimName: mongo-volume-claim
+        - name: mongo-config
+          emptyDir: {}
